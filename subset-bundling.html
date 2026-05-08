@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Geo-Transport Explorer - Unified</title>
+
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        body, html, #root {
+            height: 100%;
+            margin: 0;
+            overflow: hidden;
+            background-color: #f8fafc;
+            font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+        }
+
+        .link {
+            fill: none;
+            stroke: #94a3b8;
+            stroke-opacity: 0.15;
+            pointer-events: none;
+            transition: stroke 0.2s, stroke-opacity 0.2s;
+        }
+
+        #tooltip {
+            position: absolute;
+            pointer-events: none;
+            background: rgba(15, 23, 42, 0.98);
+            color: white;
+            padding: 14px;
+            border-radius: 10px;
+            font-size: 12px;
+            display: none;
+            z-index: 2000;
+            box-shadow: 0 20px 25px -5px rgba(0,0,0,0.4);
+            border: 1px solid rgba(255,255,255,0.1);
+            backdrop-filter: blur(4px);
+        }
+
+        main::-webkit-scrollbar {
+            display: none;
+        }
+
+        .map-layer path, .flow-layer text, .flow-layer circle.node-point {
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const HUB_NODES = ['NL33C', 'BE211', 'BE234', 'DEA12', 'NL32D', 'NL411', 'NL342'];
+        const DEFAULT_DATA_PATH = null;
+        const ID_MAPPING = { NL32B: 'NL32D', NL366: 'NL33C' };
+
+        const normalizeId = (id) => id ? String(id).trim().toUpperCase() : null;
+        const normalizeCode = (id) => {
+            const normalized = normalizeId(id);
+            return normalized ? (ID_MAPPING[normalized] || normalized) : null;
+        };
+
+        const toFiniteNumber = (value) => {
+            const numeric = Number(value);
+            return Number.isFinite(numeric) ? numeric : null;
+        };
+
+        const createPointFeature = (id, name, lon, lat) => ({
+            type: 'Feature',
+            properties: {
+                viz_id: id,
+                NUTS: id,
+                NAME: name || id,
+            },
+            geometry: {
+                type: 'Point',
+                coordinates: [lon, lat],
+            },
+        });
+
+        const normalizeUnifiedGeoJSON = (json) => ({
+            ...json,
+            transport_links: json.transport_links.map((link) => ({
+                ...link,
+                nuts3_laad: normalizeCode(link.nuts3_laad),
+                nuts3_los: normalizeCode(link.nuts3_los),
+            })),
+            features: json.features.map((feature) => {
+                const rawId = feature.properties?.NUTS || feature.properties?.nuts_id || feature.properties?.ID || feature.properties?.id;
+                const vizId = normalizeCode(rawId);
+
+                return {
+                    ...feature,
+                    properties: {
+                        ...feature.properties,
+                        viz_id: vizId,
+                    },
+                };
+            }),
+        });
+
+        const normalizeOdGeoJSON = (json) => {
+            if (json.type !== 'FeatureCollection' || !Array.isArray(json.features)) {
+                throw new Error('Ongeldig bestandsformaat. Gebruik een GeoJSON FeatureCollection.');
+            }
+
+            const nodes = new Map();
+            const transportLinks = [];
+
+            const upsertNode = (id, name, lon, lat) => {
+                if (!id || lon === null || lat === null) {
+                    return;
+                }
+
+                const existing = nodes.get(id);
+                if (!existing) {
+                    nodes.set(id, createPointFeature(id, name, lon, lat));
+                    return;
+                }
+
+                if (!existing.properties.NAME && name) {
+                    existing.properties.NAME = name;
+                }
+            };
+
+            json.features.forEach((feature) => {
+                const properties = feature.properties || {};
+                const sourceId = normalizeCode(properties.nuts3_laad || properties.NUTS_laad);
+                const targetId = normalizeCode(properties.nuts3_los || properties.NUTS_los);
+
+                if (!sourceId || !targetId) {
+                    return;
+                }
+
+                transportLinks.push({
+                    ...properties,
+                    nuts3_laad: sourceId,
+                    nuts3_los: targetId,
+                    gewicht_2: Number(properties.gewicht_2) || 0,
+                    gewicht_3: Number(properties.gewicht_3) || 0,
+                });
+
+                upsertNode(
+                    sourceId,
+                    properties.NAME_laad || properties.name_laad || sourceId,
+                    toFiniteNumber(properties.lon_laad),
+                    toFiniteNumber(properties.lat_laad)
+                );
+
+                upsertNode(
+                    targetId,
+                    properties.NAME_los || properties.name_los || targetId,
+                    toFiniteNumber(properties.lon_los),
+                    toFiniteNumber(properties.lat_los)
+                );
+            });
+
+            if (transportLinks.length === 0 || nodes.size === 0) {
+                throw new Error('Geen bruikbare OD-relaties gevonden in het GeoJSON-bestand.');
+            }
+
+            return {
+                type: 'FeatureCollection',
+                features: Array.from(nodes.values()),
+                transport_links: transportLinks,
+            };
+        };
+
+        const normalizeDataset = (json) => {
+            if (json.transport_links && json.features) {
+                return normalizeUnifiedGeoJSON(json);
+            }
+
+            return normalizeOdGeoJSON(json);
+        };
+
+        const App = () => {
+            const [data, setData] = useState(null);
+            const [viewMode, setViewMode] = useState('map');
+            const [weightMode, setWeightMode] = useState('sum');
+            const [flowDirection, setFlowDirection] = useState('both');
+            const [tension, setTension] = useState(0.85);
+            const [maxThickness, setMaxThickness] = useState(25);
+            const [error, setError] = useState(null);
+            const [loading, setLoading] = useState(true);
+
+            const svgRef = useRef(null);
+            const tooltipRef = useRef(null);
+
+            const loadDataset = async (json) => {
+                const normalized = normalizeDataset(json);
+                setData(normalized);
+                setError(null);
+            };
+
+            const loadDefaultDataset = async () => {
+                if (!DEFAULT_DATA_PATH) {
+                    setData(null);
+                    setError(null);
+                    setLoading(false);
+                    return;
+                }
+
+                setLoading(true);
+                try {
+                    const response = await fetch(DEFAULT_DATA_PATH);
+                    if (!response.ok) {
+                        throw new Error(`Kan ${DEFAULT_DATA_PATH} niet laden (${response.status}).`);
+                    }
+
+                    const json = await response.json();
+                    await loadDataset(json);
+                } catch (err) {
+                    setData(null);
+                    setError(err.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            useEffect(() => {
+                loadDefaultDataset();
+            }, []);
+
+            const handleFileUpload = (e) => {
+                const file = e.target.files[0];
+                if (!file) {
+                    return;
+                }
+
+                setLoading(true);
+                setError(null);
+
+                const reader = new FileReader();
+                reader.onload = async (event) => {
+                    try {
+                        const json = JSON.parse(event.target.result);
+                        await loadDataset(json);
+                    } catch (err) {
+                        setData(null);
+                        setError(err.message);
+                    } finally {
+                        setLoading(false);
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            useEffect(() => {
+                if (!data || !data.transport_links || !svgRef.current) {
+                    return;
+                }
+
+                const width = svgRef.current.clientWidth;
+                const height = svgRef.current.clientHeight;
+                if (width === 0 || height === 0) {
+                    return;
+                }
+
+                const centerX = width / 2;
+                const centerY = height / 2;
+
+                const svg = d3.select(svgRef.current);
+                svg.selectAll('*').remove();
+
+                const gMap = svg.append('g').attr('class', 'map-layer');
+                const gFlow = svg.append('g').attr('class', 'flow-layer');
+                const featureById = new Map(
+                    data.features
+                        .filter((feature) => feature?.properties?.viz_id)
+                        .map((feature) => [feature.properties.viz_id, feature])
+                );
+
+                const zoom = d3.zoom()
+                    .scaleExtent([0.05, 50])
+                    .on('zoom', (event) => {
+                        if (viewMode === 'map') {
+                            gMap.attr('transform', event.transform);
+                            gFlow.attr('transform', event.transform);
+                        }
+                    });
+
+                if (viewMode === 'map') {
+                    svg.call(zoom);
+                } else {
+                    svg.on('.zoom', null);
+                    gMap.attr('transform', null);
+                    gFlow.attr('transform', null);
+                }
+
+                const nutsCodes = new Set();
+                data.transport_links.forEach((link) => {
+                    nutsCodes.add(link.nuts3_laad);
+                    nutsCodes.add(link.nuts3_los);
+                });
+
+                const hierarchyData = { name: 'root', children: [] };
+                const countries = {};
+
+                Array.from(nutsCodes).forEach((code) => {
+                    const countryCode = code.substring(0, 2);
+                    if (!countries[countryCode]) {
+                        countries[countryCode] = { name: countryCode, children: [] };
+                        hierarchyData.children.push(countries[countryCode]);
+                    }
+                    countries[countryCode].children.push({ name: code });
+                });
+
+                const root = d3.hierarchy(hierarchyData).sort((a, b) => d3.ascending(a.data.name, b.data.name));
+                const nodesMap = new Map();
+
+                const projection = d3.geoMercator();
+                const geoPath = d3.geoPath().projection(projection);
+
+                if (viewMode === 'map') {
+                    projection.fitSize([width * 0.9, height * 0.9], {
+                        type: 'FeatureCollection',
+                        features: data.features,
+                    });
+
+                    gMap.selectAll('path')
+                        .data(data.features)
+                        .join('path')
+                        .attr('d', geoPath)
+                        .attr('fill', (feature) => (
+                            feature.properties?.viz_id?.startsWith('NL') ? 'cyan' : '#fcfcfc'
+                        ))
+                        .attr('fill-opacity', (feature) => (
+                            feature.properties?.viz_id?.startsWith('NL') ? 0.25 : 1
+                        ))
+                        .attr('stroke', '#cbd5e1')
+                        .attr('stroke-width', 0.5);
+
+                    root.leaves().forEach((node) => {
+                        const feature = featureById.get(node.data.name);
+                        if (feature) {
+                            const coords = projection(d3.geoCentroid(feature));
+                            node.screenX = coords[0];
+                            node.screenY = coords[1];
+                        } else {
+                            node.screenX = centerX;
+                            node.screenY = centerY;
+                        }
+                        nodesMap.set(node.data.name, node);
+                    });
+                } else {
+                    const radius = Math.min(width, height) / 2 - 160;
+                    d3.cluster().size([360, radius])(root);
+
+                    root.leaves().forEach((node) => {
+                        const angle = (node.x - 90) / 180 * Math.PI;
+                        node.screenX = centerX + node.y * Math.cos(angle);
+                        node.screenY = centerY + node.y * Math.sin(angle);
+                        nodesMap.set(node.data.name, node);
+                    });
+                }
+
+                root.screenX = d3.mean(root.leaves(), (node) => node.screenX) || centerX;
+                root.screenY = d3.mean(root.leaves(), (node) => node.screenY) || centerY;
+
+                root.children.forEach((child) => {
+                    const leafNodes = child.leaves();
+                    child.screenX = d3.mean(leafNodes, (node) => node.screenX) || root.screenX;
+                    child.screenY = d3.mean(leafNodes, (node) => node.screenY) || root.screenY;
+                });
+
+                const nodeStats = {};
+                data.transport_links.forEach((link) => {
+                    const value = weightMode === 'sum'
+                        ? ((+link.gewicht_2 || 0) + (+link.gewicht_3 || 0))
+                        : (+link[weightMode] || 0);
+
+                    if (!nodeStats[link.nuts3_laad]) {
+                        nodeStats[link.nuts3_laad] = { out: 0, in: 0 };
+                    }
+                    if (!nodeStats[link.nuts3_los]) {
+                        nodeStats[link.nuts3_los] = { out: 0, in: 0 };
+                    }
+                    if (link.nuts3_laad !== link.nuts3_los) {
+                        nodeStats[link.nuts3_laad].out += value;
+                        nodeStats[link.nuts3_los].in += value;
+                    }
+                });
+
+                const maxVal = d3.max(data.transport_links, (link) => {
+                    const value = weightMode === 'sum'
+                        ? ((+link.gewicht_2 || 0) + (+link.gewicht_3 || 0))
+                        : (+link[weightMode] || 0);
+                    return link.nuts3_laad !== link.nuts3_los ? value : 0;
+                }) || 1;
+
+                const thicknessScale = d3.scaleSqrt().domain([0, maxVal]).range([1, maxThickness]);
+                const lineGen = d3.line()
+                    .x((node) => node.screenX)
+                    .y((node) => node.screenY)
+                    .curve(d3.curveBundle.beta(tension));
+
+                const links = data.transport_links
+                    .filter((link) => link.nuts3_laad !== link.nuts3_los)
+                    .map((link) => {
+                        const sourceNode = nodesMap.get(link.nuts3_laad);
+                        const targetNode = nodesMap.get(link.nuts3_los);
+                        const value = weightMode === 'sum'
+                            ? ((+link.gewicht_2 || 0) + (+link.gewicht_3 || 0))
+                            : (+link[weightMode] || 0);
+
+                        if (!sourceNode || !targetNode) {
+                            return null;
+                        }
+
+                        return {
+                            path: [sourceNode, sourceNode.parent, root, targetNode.parent, targetNode],
+                            source: link.nuts3_laad,
+                            target: link.nuts3_los,
+                            weight: value,
+                        };
+                    })
+                    .filter(Boolean);
+
+                const linkElements = gFlow.append('g')
+                    .selectAll('path')
+                    .data(links)
+                    .join('path')
+                    .attr('class', 'link')
+                    .attr('d', (link) => lineGen(link.path))
+                    .attr('stroke-width', (link) => thicknessScale(link.weight))
+                    .style('stroke', '#94a3b8')
+                    .style('stroke-opacity', 0.12);
+
+                const nodeGroups = gFlow.append('g')
+                    .selectAll('g')
+                    .data(root.leaves())
+                    .join('g')
+                    .attr('transform', (node) => `translate(${node.screenX},${node.screenY})`);
+
+                nodeGroups.append('circle')
+                    .attr('class', 'node-point')
+                    .attr('r', (node) => HUB_NODES.includes(node.data.name) ? 6 : 3)
+                    .attr('fill', (node) => HUB_NODES.includes(node.data.name) ? '#0f172a' : '#cbd5e1')
+                    .attr('stroke', '#fff')
+                    .attr('stroke-width', 1.5);
+
+                nodeGroups.append('text')
+                    .attr('dy', '0.31em')
+                    .attr('x', viewMode === 'circular' ? ((node) => (node.x < 180 ? 14 : -14)) : 10)
+                    .attr('text-anchor', viewMode === 'circular' ? ((node) => (node.x < 180 ? 'start' : 'end')) : 'start')
+                    .attr('transform', (node) => (viewMode === 'circular' && node.x >= 180) ? 'rotate(180)' : null)
+                    .style('font-size', (node) => HUB_NODES.includes(node.data.name) ? '13px' : '10px')
+                    .style('font-weight', (node) => HUB_NODES.includes(node.data.name) ? '900' : '500')
+                    .style('paint-order', 'stroke')
+                    .style('stroke', '#fff')
+                    .style('stroke-width', '3.5px')
+                    .style('fill', '#1e293b')
+                    .text((node) => {
+                        if (!HUB_NODES.includes(node.data.name)) {
+                            return '';
+                        }
+
+                        const feature = featureById.get(node.data.name);
+                        return feature ? (feature.properties.NAME || node.data.name) : node.data.name;
+                    });
+
+                nodeGroups.append('circle')
+                    .attr('r', 22)
+                    .attr('fill', 'transparent')
+                    .style('cursor', 'pointer')
+                    .style('pointer-events', 'all')
+                    .on('mouseover', (event, node) => {
+                        const name = node.data.name;
+                        const stats = nodeStats[name] || { out: 0, in: 0 };
+                        const feature = featureById.get(name);
+
+                        linkElements.each(function(link) {
+                            const isOut = link.source === name;
+                            const isIn = link.target === name;
+
+                            let highlight = false;
+                            if (flowDirection === 'both') {
+                                highlight = isOut || isIn;
+                            } else if (flowDirection === 'out') {
+                                highlight = isOut;
+                            } else if (flowDirection === 'in') {
+                                highlight = isIn;
+                            }
+
+                            if (highlight) {
+                                d3.select(this)
+                                    .style('stroke', isOut ? '#ef4444' : '#22c55e')
+                                    .style('stroke-opacity', 1)
+                                    .style('stroke-width', thicknessScale(link.weight) * 2.2)
+                                    .raise();
+                            } else {
+                                d3.select(this).style('stroke-opacity', 0.01);
+                            }
+                        });
+
+                        if (tooltipRef.current) {
+                            d3.select(tooltipRef.current)
+                                .style('display', 'block')
+                                .style('left', `${event.clientX + 20}px`)
+                                .style('top', `${event.clientY - 20}px`)
+                                .html(`
+                                    <div style="min-width: 200px;">
+                                        <div style="font-size: 10px; color: #60a5fa; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em;">${name}</div>
+                                        <div style="font-size: 16px; font-weight: 900; margin-bottom: 10px; border-bottom: 2px solid #334155; padding-bottom: 5px;">${feature ? (feature.properties.NAME || feature.properties.name_2021) : 'Onbekend'}</div>
+                                        <div style="display: flex; justify-content: space-between; font-size: 12px; color: #f87171; margin-bottom: 4px;">
+                                            <span style="font-weight: 600;">Uitgaand:</span>
+                                            <span style="font-family: monospace; font-weight: 800;">${d3.format(',.0f')(stats.out)}</span>
+                                        </div>
+                                        <div style="display: flex; justify-content: space-between; font-size: 12px; color: #4ade80;">
+                                            <span style="font-weight: 600;">Ingaand:</span>
+                                            <span style="font-family: monospace; font-weight: 800;">${d3.format(',.0f')(stats.in)}</span>
+                                        </div>
+                                    </div>
+                                `);
+                        }
+                    })
+                    .on('mouseout', () => {
+                        linkElements
+                            .style('stroke', '#94a3b8')
+                            .style('stroke-opacity', 0.12)
+                            .style('stroke-width', (link) => thicknessScale(link.weight));
+
+                        if (tooltipRef.current) {
+                            tooltipRef.current.style.display = 'none';
+                        }
+                    });
+            }, [data, viewMode, weightMode, flowDirection, tension, maxThickness]);
+
+            const uploadControl = (
+                <label className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-2xl text-[11px] font-black uppercase tracking-widest cursor-pointer transition-all shadow-xl shadow-blue-100 hover:scale-105 active:scale-95">
+                    Open GeoJSON
+                    <input type="file" accept=".geojson,.json" onChange={handleFileUpload} className="hidden" />
+                </label>
+            );
+
+            return (
+                <div className="flex flex-col h-screen bg-slate-50 font-sans overflow-hidden text-slate-900">
+                    <header className="flex-none p-4 bg-white border-b border-slate-200 shadow-sm z-20">
+                        <div className="max-w-[1600px] mx-auto flex flex-col xl:flex-row justify-between items-center gap-4">
+                            <div className="flex items-center gap-3">
+                                <div className="bg-blue-600 p-2 rounded-xl text-white shadow-lg shadow-blue-100">
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A2 2 0 013 15.488V5.512a2 2 0 011.553-1.948L9 1l6 3 5.447-2.724A2 2 0 0121 3.224v9.976a2 2 0 01-1.553 1.948L15 18l-6 2z" />
+                                    </svg>
+                                </div>
+                                <div>
+                                    <h1 className="text-xl font-black tracking-tight leading-none text-slate-800">Transport Explorer</h1>
+                                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">NUTS3 Unified Matrix Analysis</p>
+                                </div>
+                            </div>
+
+                            <a href="./index.html" className="bg-slate-900 hover:bg-slate-700 text-white px-5 py-2.5 rounded-2xl text-[11px] font-black uppercase tracking-widest transition-all shadow-xl shadow-slate-200 hover:scale-105 active:scale-95 no-underline">
+                                Open dominant SVD map
+                            </a>
+
+                            {data && (
+                                <div className="flex flex-wrap items-center gap-6">
+                                    <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 shadow-inner">
+                                        <button onClick={() => setViewMode('map')} className={`px-4 py-1.5 text-[11px] font-black uppercase rounded-lg transition-all ${viewMode === 'map' ? 'bg-white shadow-md text-blue-600' : 'text-slate-500 hover:text-slate-800'}`}>Kaart</button>
+                                        <button onClick={() => setViewMode('circular')} className={`px-4 py-1.5 text-[11px] font-black uppercase rounded-lg transition-all ${viewMode === 'circular' ? 'bg-white shadow-md text-blue-600' : 'text-slate-500 hover:text-slate-800'}`}>Circulair</button>
+                                    </div>
+
+                                    <div className="flex flex-col">
+                                        <label className="text-[10px] font-black uppercase text-slate-400 mb-1">Richting</label>
+                                        <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                                            <button onClick={() => setFlowDirection('both')} className={`px-3 py-1 text-[10px] font-bold rounded-lg ${flowDirection === 'both' ? 'bg-white shadow text-slate-800' : 'text-slate-400'}`}>Beide</button>
+                                            <button onClick={() => setFlowDirection('in')} className={`px-3 py-1 text-[10px] font-bold rounded-lg ${flowDirection === 'in' ? 'bg-white shadow text-green-600' : 'text-slate-400'}`}>In</button>
+                                            <button onClick={() => setFlowDirection('out')} className={`px-3 py-1 text-[10px] font-bold rounded-lg ${flowDirection === 'out' ? 'bg-white shadow text-red-600' : 'text-slate-400'}`}>Uit</button>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex flex-col">
+                                        <label className="text-[10px] font-black uppercase text-slate-400 mb-1">Gewicht</label>
+                                        <select value={weightMode} onChange={(e) => setWeightMode(e.target.value)} className="bg-white border border-slate-200 rounded-xl text-[11px] px-3 py-1.5 outline-none font-bold text-slate-700 shadow-sm">
+                                            <option value="sum">Totaal Volume</option>
+                                            <option value="gewicht_2">Binnenvaart</option>
+                                            <option value="gewicht_3">Wegtransport</option>
+                                        </select>
+                                    </div>
+
+                                    <div className="flex items-center gap-6 border-l border-slate-200 pl-6">
+                                        <div className="flex flex-col">
+                                            <label className="text-[10px] font-black uppercase text-slate-400 mb-1">Bundeling</label>
+                                            <input type="range" min="0" max="100" value={tension * 100} onChange={(e) => setTension(e.target.value / 100)} className="w-24 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600" />
+                                        </div>
+                                        <div className="flex flex-col">
+                                            <label className="text-[10px] font-black uppercase text-slate-400 mb-1">Max Dikte</label>
+                                            <input type="range" min="1" max="100" value={maxThickness} onChange={(e) => setMaxThickness(+e.target.value)} className="w-24 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600" />
+                                        </div>
+                                    </div>
+
+                                    {uploadControl}
+                                </div>
+                            )}
+
+                            {!data && !loading && uploadControl}
+                        </div>
+                    </header>
+
+                    <main className="flex-grow relative overflow-hidden bg-white">
+                        {error && (
+                            <div className="absolute top-6 left-1/2 -translate-x-1/2 z-50 bg-red-50 text-red-600 px-8 py-4 rounded-2xl border border-red-100 shadow-2xl text-sm font-black flex items-center gap-3">
+                                <span>⚠️</span> {error}
+                            </div>
+                        )}
+
+                        {!data && (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center p-20 text-center">
+                                <div className="w-32 h-32 bg-blue-50 text-blue-500 rounded-[40px] flex items-center justify-center mb-10 rotate-12 shadow-2xl shadow-blue-50 ring-4 ring-white">
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-16 w-16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4m0-12H4" />
+                                    </svg>
+                                </div>
+                                <h2 className="text-3xl font-black text-slate-800 mb-4 tracking-tight">{loading ? 'Dataset laden...' : 'Klaar voor de Start'}</h2>
+                                <p className="text-base text-slate-400 max-w-md mx-auto leading-relaxed font-medium">
+                                    {loading
+                                        ? <>De standaarddataset wordt automatisch geladen.</>
+                                        : <>Er is geen standaarddataset meer meegeleverd. Upload een GeoJSON-bestand om te starten.</>}
+                                </p>
+                            </div>
+                        )}
+
+                        <div className={`w-full h-full ${!data ? 'invisible' : 'visible'}`}>
+                            <div ref={tooltipRef} id="tooltip" />
+                            <svg ref={svgRef} className="w-full h-full cursor-crosshair" />
+                        </div>
+
+                        {data && (
+                            <div className="absolute bottom-8 left-8 pointer-events-none">
+                                <div className="bg-white/95 backdrop-blur-md p-4 rounded-2xl border border-slate-200 shadow-2xl flex flex-col gap-3 ring-1 ring-black/5">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-4 h-4 rounded-md bg-red-500 shadow-lg shadow-red-200" />
+                                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">Uitgaande Stroom</span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-4 h-4 rounded-md bg-green-500 shadow-lg shadow-green-200" />
+                                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">Ingaande Stroom</span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-4 h-4 rounded-md bg-cyan-400 opacity-40 ring-1 ring-cyan-500" />
+                                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">Nederland</span>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>

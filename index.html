@@ -1,0 +1,1067 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dominant SVD Flows</title>
+
+    <link
+        rel="stylesheet"
+        href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+        crossorigin=""
+    >
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script
+        src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+        crossorigin=""
+    ></script>
+
+    <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+            font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            background: #d1d5db;
+            color: #0f172a;
+        }
+
+        #app {
+            position: relative;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        #map {
+            height: 100%;
+            width: 100%;
+            background: #d1d5db;
+        }
+
+        .leaflet-container {
+            background: #d1d5db;
+        }
+
+        .leaflet-tile-pane {
+            filter: grayscale(1) saturate(0.12) brightness(1.04) contrast(0.92);
+        }
+
+        .chrome {
+            position: absolute;
+            z-index: 1000;
+            background: rgba(255, 255, 255, 0.94);
+            backdrop-filter: blur(10px);
+            box-shadow: 0 18px 50px rgba(15, 23, 42, 0.22);
+            border: 1px solid rgba(148, 163, 184, 0.28);
+        }
+
+        .panel {
+            top: 16px;
+            left: 16px;
+            width: min(420px, calc(100vw - 32px));
+            border-radius: 20px;
+            padding: 18px 18px 16px;
+        }
+
+        .legend {
+            right: 16px;
+            bottom: 16px;
+            width: min(320px, calc(100vw - 32px));
+            max-height: min(45vh, 420px);
+            overflow: auto;
+            border-radius: 18px;
+            padding: 14px 16px;
+        }
+
+        .eyebrow {
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            color: #64748b;
+            margin: 0 0 6px;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 26px;
+            line-height: 1;
+            font-weight: 900;
+            letter-spacing: -0.04em;
+            color: #0f172a;
+        }
+
+        .subtitle {
+            margin: 8px 0 16px;
+            color: #475569;
+            font-size: 14px;
+            line-height: 1.45;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        .control {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .control label {
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #64748b;
+        }
+
+        .control select,
+        .control input {
+            border: 1px solid #cbd5e1;
+            border-radius: 12px;
+            background: #fff;
+            padding: 10px 12px;
+            font: inherit;
+            color: #0f172a;
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+            margin-bottom: 14px;
+        }
+
+        .stat {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 10px 12px;
+        }
+
+        .stat-label {
+            display: block;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #64748b;
+            margin-bottom: 6px;
+        }
+
+        .stat-value {
+            display: block;
+            font-size: 18px;
+            font-weight: 900;
+            color: #0f172a;
+        }
+
+        .links {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .button-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 999px;
+            padding: 10px 14px;
+            text-decoration: none;
+            font-size: 12px;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+
+        .button-link.primary {
+            background: #0f172a;
+            color: white;
+            box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+        }
+
+        .button-link.secondary {
+            background: #eff6ff;
+            color: #1d4ed8;
+        }
+
+        .button-link:hover {
+            transform: translateY(-1px);
+        }
+
+        .legend-title {
+            margin: 0 0 10px;
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #64748b;
+        }
+
+        .legend-items {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 12px;
+            color: #334155;
+        }
+
+        .legend-swatch {
+            width: 14px;
+            height: 14px;
+            border-radius: 999px;
+            flex: 0 0 auto;
+            box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.15);
+        }
+
+        .tooltip {
+            position: absolute;
+            z-index: 1200;
+            pointer-events: none;
+            display: none;
+            min-width: 220px;
+            background: rgba(15, 23, 42, 0.96);
+            color: white;
+            border-radius: 14px;
+            padding: 12px 14px;
+            box-shadow: 0 18px 40px rgba(2, 6, 23, 0.35);
+        }
+
+        .tooltip .code {
+            font-size: 10px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #93c5fd;
+            font-weight: 800;
+        }
+
+        .tooltip .name {
+            font-size: 16px;
+            font-weight: 900;
+            margin: 3px 0 8px;
+        }
+
+        .tooltip .row {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            font-size: 12px;
+            margin-top: 4px;
+        }
+
+        .leaflet-overlay-pane svg {
+            overflow: visible;
+        }
+
+        .flow-feature {
+            transition: opacity 0.12s ease;
+        }
+
+        .flow-feature.dimmed {
+            opacity: 0.05;
+        }
+
+        .flow-segment {
+            fill: none;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            vector-effect: non-scaling-stroke;
+        }
+
+        .flow-arrow {
+            pointer-events: none;
+            stroke: rgba(255, 255, 255, 0.9);
+            stroke-width: 1.2;
+            paint-order: stroke fill;
+        }
+
+        .status {
+            position: absolute;
+            inset: 0;
+            z-index: 900;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(241, 245, 249, 0.82);
+            color: #0f172a;
+            font-size: 15px;
+            font-weight: 800;
+            letter-spacing: 0.02em;
+        }
+
+        @media (max-width: 900px) {
+            .controls,
+            .stats {
+                grid-template-columns: 1fr;
+            }
+
+            .legend {
+                left: 16px;
+                right: 16px;
+                width: auto;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <div id="map"></div>
+        <div id="status" class="status">SVD-flows laden...</div>
+        <div class="chrome panel">
+            <p class="eyebrow">Nieuwe hoofdweergave</p>
+            <h1>Dominant SVD flows</h1>
+            <p class="subtitle">
+                Segmentgeometrie van de eerste twee dominante singuliere waarden van de transport-OD-matrix,
+                getoond als SVG-paden bovenop een Leaflet-basiskaart.
+            </p>
+
+            <div class="controls">
+                <div class="control">
+                    <label for="pair-filter">OD-paar</label>
+                    <select id="pair-filter"></select>
+                </div>
+                <div class="control">
+                    <label for="commodity-filter">Ladingtype</label>
+                    <select id="commodity-filter"></select>
+                </div>
+                <div class="control">
+                    <label for="opacity-filter">Lijnopaciteit</label>
+                    <input id="opacity-filter" type="range" min="10" max="100" value="34">
+                </div>
+                <div class="control">
+                    <label for="width-filter">Lijnbreedte</label>
+                    <input id="width-filter" type="range" min="1" max="60" value="24">
+                </div>
+            </div>
+
+            <div class="stats">
+                <div class="stat">
+                    <span class="stat-label">Segmenten</span>
+                    <span id="segment-count" class="stat-value">-</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">OD-paren</span>
+                    <span id="pair-count" class="stat-value">-</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Totale flow</span>
+                    <span id="weight-total" class="stat-value">-</span>
+                </div>
+            </div>
+
+            <div class="links">
+                <a class="button-link primary" href="./subset-bundling.html">Open huidige bundling view</a>
+                <a id="download-link" class="button-link secondary" href="./svd_sigma_2024.geojson">Download SVD GeoJSON</a>
+            </div>
+        </div>
+
+        <div class="chrome legend">
+            <p class="legend-title">Kleur per herkomst</p>
+            <div id="legend-items" class="legend-items"></div>
+        </div>
+
+        <div id="tooltip" class="tooltip"></div>
+    </div>
+
+    <script>
+        const SVD_DATASET = {
+            label: 'SVD',
+            path: '/svd_sigma_2024.geojson',
+        };
+        const KNOWN_NAMES = {
+            BE211: 'Antwerpen',
+            BE234: 'Gent',
+            DEA12: 'Duisburg',
+            NL32B: 'Amsterdam',
+            NL323: 'IJmond',
+            NL366: 'Rotterdam',
+        };
+
+        const formatInteger = d3.format(',.0f');
+        const map = L.map('map', {
+            zoomSnap: 0.25,
+            preferCanvas: false,
+        }).setView([51.6, 6.0], 7);
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 18,
+            attribution: '&copy; OpenStreetMap contributors',
+        }).addTo(map);
+        L.svg().addTo(map);
+
+        const svg = d3.select(map.getPanes().overlayPane).select('svg');
+        const g = svg.append('g').attr('class', 'leaflet-zoom-hide');
+        const tooltip = d3.select('#tooltip');
+        const statusEl = document.getElementById('status');
+        const pairFilter = document.getElementById('pair-filter');
+        const commodityFilter = document.getElementById('commodity-filter');
+        const opacityFilter = document.getElementById('opacity-filter');
+        const widthFilter = document.getElementById('width-filter');
+        const segmentCountEl = document.getElementById('segment-count');
+        const pairCountEl = document.getElementById('pair-count');
+        const weightTotalEl = document.getElementById('weight-total');
+        const legendItemsEl = document.getElementById('legend-items');
+        const downloadLink = document.getElementById('download-link');
+
+        const state = {
+            allFeatures: [],
+            visibleFeatures: [],
+            sourceColors: new Map(),
+            selectedPair: 'ALL',
+            selectedCommodity: 'ALL',
+            opacity: Number(opacityFilter.value) / 100,
+            maxWidth: Number(widthFilter.value),
+        };
+
+        const pairKey = (feature) => `${feature.properties.nuts3_laad} -> ${feature.properties.nuts3_los}`;
+        const sourceKey = (feature) => feature.properties.dominant_source || feature.properties.nuts3_laad;
+        const renderKey = (feature) => feature.properties.render_key || `${feature.properties.a}-${feature.properties.b}-${feature.properties.nuts3_laad}`;
+        const prettyCode = (code) => KNOWN_NAMES[code] ? `${KNOWN_NAMES[code]} (${code})` : code;
+        const prettyPair = (pair) => {
+            const [source, target] = pair.split(' -> ');
+            return `${prettyCode(source)} -> ${prettyCode(target)}`;
+        };
+
+        function inferDirectedEdge(feature) {
+            const path = feature.properties.path;
+            const { a, b } = feature.properties;
+            if (!Array.isArray(path) || !a || !b) {
+                return { start: a, end: b };
+            }
+
+            const aIndex = path.indexOf(a);
+            const bIndex = path.indexOf(b);
+            if (aIndex === -1 || bIndex === -1) {
+                return { start: a, end: b };
+            }
+
+            if (aIndex < bIndex) {
+                return { start: a, end: b };
+            }
+
+            if (bIndex < aIndex) {
+                return { start: b, end: a };
+            }
+
+            return { start: a, end: b };
+        }
+
+        const lineGenerator = d3.line()
+            .x((d) => d.x)
+            .y((d) => d.y)
+            .curve(d3.curveLinear);
+
+        function projectFeaturePoints(feature) {
+            return feature.geometry.coordinates.map(([lng, lat]) => {
+                const projected = map.latLngToLayerPoint([lat, lng]);
+                return {
+                    x: projected.x,
+                    y: projected.y,
+                };
+            });
+        }
+
+        function geometryKeyFromCoordinates(coordinates) {
+            const direct = coordinates
+                .map(([lng, lat]) => `${lng.toFixed(5)},${lat.toFixed(5)}`)
+                .join('|');
+            const reversed = [...coordinates]
+                .reverse()
+                .map(([lng, lat]) => `${lng.toFixed(5)},${lat.toFixed(5)}`)
+                .join('|');
+
+            return {
+                canonicalKey: direct <= reversed ? direct : reversed,
+                isCanonicalForward: direct <= reversed,
+            };
+        }
+
+        function directedAggregationKey(feature) {
+            const { canonicalKey } = geometryKeyFromCoordinates(feature.geometry.coordinates);
+            const { start, end } = inferDirectedEdge(feature);
+            return `${start || feature.properties.a}->${end || feature.properties.b}|${canonicalKey}`;
+        }
+
+        function isRenderableFeature(feature) {
+            return feature.geometry &&
+                feature.geometry.type === 'LineString' &&
+                Array.isArray(feature.geometry.coordinates) &&
+                feature.geometry.coordinates.length > 1;
+        }
+
+        async function loadGeoJson(path) {
+            const response = await fetch(path);
+            if (!response.ok) {
+                throw new Error(`Kan ${path} niet laden (${response.status})`);
+            }
+            return response.json();
+        }
+
+        function setDownloadLink(label, path) {
+            downloadLink.href = `.${path}`;
+            downloadLink.textContent = `Download ${label} GeoJSON`;
+        }
+
+        function normalizeVector(x, y) {
+            const length = Math.hypot(x, y);
+            if (length < 0.0001) {
+                return { x: 0, y: 0 };
+            }
+            return { x: x / length, y: y / length };
+        }
+
+        function pointToSegmentDistance(point, start, end) {
+            const dx = end.x - start.x;
+            const dy = end.y - start.y;
+
+            if (Math.abs(dx) < 0.0001 && Math.abs(dy) < 0.0001) {
+                return Math.hypot(point.x - start.x, point.y - start.y);
+            }
+
+            const t = Math.max(0, Math.min(1, (
+                ((point.x - start.x) * dx) + ((point.y - start.y) * dy)
+            ) / ((dx * dx) + (dy * dy))));
+
+            const projectionX = start.x + (dx * t);
+            const projectionY = start.y + (dy * t);
+            return Math.hypot(point.x - projectionX, point.y - projectionY);
+        }
+
+        function simplifyProjectedPoints(points, tolerance = 1.2) {
+            if (points.length <= 2) {
+                return points.map((point) => ({ x: point.x, y: point.y }));
+            }
+
+            const keep = new Array(points.length).fill(false);
+            keep[0] = true;
+            keep[points.length - 1] = true;
+
+            const simplifySection = (startIndex, endIndex) => {
+                let maxDistance = 0;
+                let splitIndex = -1;
+
+                for (let index = startIndex + 1; index < endIndex; index += 1) {
+                    const distance = pointToSegmentDistance(
+                        points[index],
+                        points[startIndex],
+                        points[endIndex]
+                    );
+
+                    if (distance > maxDistance) {
+                        maxDistance = distance;
+                        splitIndex = index;
+                    }
+                }
+
+                if (maxDistance > tolerance && splitIndex !== -1) {
+                    keep[splitIndex] = true;
+                    simplifySection(startIndex, splitIndex);
+                    simplifySection(splitIndex, endIndex);
+                }
+            };
+
+            simplifySection(0, points.length - 1);
+
+            const simplified = points.filter((_, index) => keep[index])
+                .map((point) => ({ x: point.x, y: point.y }));
+
+            return simplified.length >= 2 ? simplified : [
+                { x: points[0].x, y: points[0].y },
+                { x: points[points.length - 1].x, y: points[points.length - 1].y },
+            ];
+        }
+
+        function offsetPolylinePoints(points, offset) {
+            if (Math.abs(offset) < 0.01 || points.length < 2) {
+                return points.map((point) => ({ x: point.x, y: point.y }));
+            }
+
+            const segmentNormals = [];
+            for (let i = 0; i < points.length - 1; i += 1) {
+                const dx = points[i + 1].x - points[i].x;
+                const dy = points[i + 1].y - points[i].y;
+                const unit = normalizeVector(dx, dy);
+                segmentNormals.push({ x: -unit.y, y: unit.x });
+            }
+
+            return points.map((point, index) => {
+                let normal;
+
+                if (index === 0) {
+                    normal = segmentNormals[0];
+                } else if (index === points.length - 1) {
+                    normal = segmentNormals[segmentNormals.length - 1];
+                } else {
+                    const previous = segmentNormals[index - 1];
+                    const next = segmentNormals[index];
+                    normal = normalizeVector(previous.x + next.x, previous.y + next.y);
+
+                    if (normal.x === 0 && normal.y === 0) {
+                        normal = next.x !== 0 || next.y !== 0 ? next : previous;
+                    }
+                }
+
+                return {
+                    x: point.x + normal.x * offset,
+                    y: point.y + normal.y * offset,
+                };
+            });
+        }
+
+        function getDirectionPriority(source, destination) {
+            // Priority order (lower number = higher priority = on top)
+            // Rotterdam (NL366): always on top
+            if (source === 'NL366') return 0;
+            
+            // Antwerp (BE211): priority 1, unless destination is Rotterdam
+            if (source === 'BE211') {
+                return destination === 'NL366' ? 10 : 1;
+            }
+            
+            // Amsterdam (NL32B): priority 2, except when going to Amsterdam or Antwerp
+            if (source === 'NL32B') {
+                if (destination === 'NL32B' || destination === 'BE211') return 10;
+                return 2;
+            }
+            
+            // Duisburg (DEA12): very low priority when going to Rotterdam
+            if (source === 'DEA12') {
+                if (destination === 'NL366') return 100;
+                return 15;
+            }
+            
+            // Default priority for other origins
+            return 20;
+        }
+
+        function getDirectionPriority(source, destination) {
+            // Priority order (lower number = higher priority = on top)
+            // Rotterdam (NL366): always on top
+            if (source === 'NL366') return 0;
+            
+            // Antwerp (BE211): priority 1, unless destination is Rotterdam
+            if (source === 'BE211') {
+                return destination === 'NL366' ? 10 : 1;
+            }
+            
+            // Amsterdam (NL32B): priority 2, except when going to Amsterdam or Antwerp
+            if (source === 'NL32B') {
+                if (destination === 'NL32B' || destination === 'BE211') return 10;
+                return 2;
+            }
+            
+            // Duisburg (DEA12): very low priority when going to Rotterdam
+            if (source === 'DEA12') {
+                if (destination === 'NL366') return 100;
+                return 15;
+            }
+            
+            // Default priority for other origins
+            return 20;
+        }
+
+        function assignLaneOffsets(projectedFeatures) {
+            const grouped = d3.group(projectedFeatures, (datum) => datum.pathKey);
+
+            grouped.forEach((group, pathKey) => {
+                const ordered = [...group].sort((left, right) => {
+                    const leftSource = sourceKey(left.feature);
+                    const rightSource = sourceKey(right.feature);
+                    const leftDestination = left.feature.properties.nuts3_los;
+                    const rightDestination = right.feature.properties.nuts3_los;
+                    
+                    const leftPriority = getDirectionPriority(leftSource, leftDestination);
+                    const rightPriority = getDirectionPriority(rightSource, rightDestination);
+                    
+                    console.log(`Comparing: ${leftSource} -> ${leftDestination} (priority ${leftPriority}) vs ${rightSource} -> ${rightDestination} (priority ${rightPriority})`);
+                    
+                    if (leftPriority !== rightPriority) {
+                        return d3.ascending(leftPriority, rightPriority);
+                    }
+                    
+                    // If same priority, sort by source then pair for consistency
+                    const leftKey = `${leftSource}|${pairKey(left.feature)}`;
+                    const rightKey = `${rightSource}|${pairKey(right.feature)}`;
+                    return d3.ascending(leftKey, rightKey);
+                });
+
+                console.log(`Path ${pathKey}:`, ordered.map(d => `${sourceKey(d.feature)} -> ${d.feature.properties.nuts3_los}`));
+
+                const forward = ordered.filter((datum) => datum.isCanonicalForward);
+                const reverse = ordered.filter((datum) => !datum.isCanonicalForward);
+                const laneGap = Math.max(4, d3.max(ordered, (datum) => datum.strokeWidth) * 0.95 + 2.5);
+                const baseOffset = laneGap * 0.75;
+
+                forward.forEach((datum, index) => {
+                    datum.laneOffset = -(baseOffset + index * laneGap);
+                    console.log(`Forward lane ${index}: ${sourceKey(datum.feature)} -> ${datum.feature.properties.nuts3_los}, offset: ${datum.laneOffset}`);
+                });
+
+                reverse.forEach((datum, index) => {
+                    datum.laneOffset = baseOffset + index * laneGap;
+                    console.log(`Reverse lane ${index}: ${sourceKey(datum.feature)} -> ${datum.feature.properties.nuts3_los}, offset: ${datum.laneOffset}`);
+                });
+            });
+
+            return projectedFeatures;
+        }
+
+        function interpolateAlongPolyline(points, distance) {
+            let traversed = 0;
+
+            for (let i = 0; i < points.length - 1; i += 1) {
+                const start = points[i];
+                const end = points[i + 1];
+                const dx = end.x - start.x;
+                const dy = end.y - start.y;
+                const segmentLength = Math.hypot(dx, dy);
+
+                if (segmentLength < 0.001) {
+                    continue;
+                }
+
+                if (traversed + segmentLength >= distance) {
+                    const ratio = (distance - traversed) / segmentLength;
+                    return {
+                        point: {
+                            x: start.x + dx * ratio,
+                            y: start.y + dy * ratio,
+                        },
+                        tangent: {
+                            x: dx / segmentLength,
+                            y: dy / segmentLength,
+                        },
+                    };
+                }
+
+                traversed += segmentLength;
+            }
+
+            const fallbackStart = points[points.length - 2];
+            const fallbackEnd = points[points.length - 1];
+            const dx = fallbackEnd.x - fallbackStart.x;
+            const dy = fallbackEnd.y - fallbackStart.y;
+            const length = Math.hypot(dx, dy) || 1;
+
+            return {
+                point: { x: fallbackEnd.x, y: fallbackEnd.y },
+                tangent: { x: dx / length, y: dy / length },
+            };
+        }
+
+        function buildArrowPolygon(points, strokeWidth) {
+            if (points.length < 2) {
+                return null;
+            }
+
+            const totalLength = d3.sum(points.slice(1), (point, index) => {
+                const previous = points[index];
+                return Math.hypot(point.x - previous.x, point.y - previous.y);
+            });
+
+            if (totalLength < 14) {
+                return null;
+            }
+
+            const arrowLength = Math.max(14, Math.min(34, strokeWidth * 4.4));
+            if (totalLength < arrowLength * 1.6) {
+                return null;
+            }
+
+            const anchorDistance = Math.max(
+                arrowLength * 0.75,
+                totalLength - arrowLength * 1.1
+            );
+            const anchor = interpolateAlongPolyline(points, anchorDistance);
+            const tip = {
+                x: anchor.point.x + anchor.tangent.x * (arrowLength * 0.9),
+                y: anchor.point.y + anchor.tangent.y * (arrowLength * 0.9),
+            };
+            const arrowWidth = Math.max(12, Math.min(28, strokeWidth * 3.1));
+            const ux = anchor.tangent.x;
+            const uy = anchor.tangent.y;
+            const baseX = tip.x - ux * arrowLength;
+            const baseY = tip.y - uy * arrowLength;
+            const perpX = -uy * (arrowWidth / 2);
+            const perpY = ux * (arrowWidth / 2);
+
+            return [
+                `${tip.x},${tip.y}`,
+                `${baseX + perpX},${baseY + perpY}`,
+                `${baseX - perpX},${baseY - perpY}`,
+            ].join(' ');
+        }
+
+        function updateControls(features) {
+            const pairValues = Array.from(new Set(features.map(pairKey))).sort();
+            const commodityValues = Array.from(new Set(features.map((d) => d.properties.ccr2025))).sort();
+            const sourceValues = Array.from(new Set(features.map(sourceKey))).sort();
+
+            if (state.selectedPair !== 'ALL' && !pairValues.includes(state.selectedPair)) {
+                state.selectedPair = 'ALL';
+            }
+            if (state.selectedCommodity !== 'ALL' && !commodityValues.includes(state.selectedCommodity)) {
+                state.selectedCommodity = 'ALL';
+            }
+
+            pairFilter.innerHTML = `<option value="ALL">Alle OD-paren (${pairValues.length})</option>` +
+                pairValues.map((pair) => `<option value="${pair}">${prettyPair(pair)}</option>`).join('');
+            pairFilter.value = state.selectedPair;
+
+            commodityFilter.innerHTML = `<option value="ALL">Som van alle ladingtypes</option>` +
+                commodityValues.map((commodity) => `<option value="${commodity}">${commodity}</option>`).join('');
+
+            commodityFilter.value = state.selectedCommodity;
+
+            const palette = d3.schemeTableau10.concat(d3.schemeSet3, d3.schemePaired);
+            const colors = d3.scaleOrdinal()
+                .domain(sourceValues)
+                .range(palette.slice(0, sourceValues.length));
+
+            state.sourceColors = new Map(sourceValues.map((source) => [source, colors(source)]));
+
+            legendItemsEl.innerHTML = sourceValues.map((source) => `
+                <div class="legend-item">
+                    <span class="legend-swatch" style="background:${state.sourceColors.get(source)}"></span>
+                    <span>${prettyCode(source)}</span>
+                </div>
+            `).join('');
+        }
+
+        function featureIsVisible(feature) {
+            const pair = pairKey(feature);
+            const commodity = feature.properties.ccr2025;
+
+            if (state.selectedPair !== 'ALL' && pair !== state.selectedPair) {
+                return false;
+            }
+            if (state.selectedCommodity !== 'ALL' && commodity !== state.selectedCommodity) {
+                return false;
+            }
+            return true;
+        }
+
+        function aggregateVisibleFeatures(features) {
+            const grouped = d3.group(features, directedAggregationKey);
+
+            return Array.from(grouped, ([groupKey, groupedFeatures]) => {
+                const base = groupedFeatures[0];
+                const totalWeight = d3.sum(groupedFeatures, (feature) => Number(feature.properties.gewicht) || 0);
+                const pairs = Array.from(new Set(groupedFeatures.map(pairKey))).sort();
+                const commodities = Array.from(new Set(groupedFeatures.map((feature) => feature.properties.ccr2025))).sort();
+                const sources = Array.from(new Set(groupedFeatures.map(sourceKey))).sort();
+                const weightsBySource = d3.rollup(
+                    groupedFeatures,
+                    (entries) => d3.sum(entries, (feature) => Number(feature.properties.gewicht) || 0),
+                    sourceKey
+                );
+                const dominantSource = Array.from(weightsBySource.entries())
+                    .sort((left, right) => d3.descending(left[1], right[1]))[0]?.[0] || base.properties.nuts3_laad;
+                const { start, end } = inferDirectedEdge(base);
+
+                return {
+                    ...base,
+                    properties: {
+                        ...base.properties,
+                        gewicht: totalWeight,
+                        total_tonnage: totalWeight,
+                        pair_count: pairs.length,
+                        commodity_count: commodities.length,
+                        source_count: sources.length,
+                        source_values: sources,
+                        dominant_source: dominantSource,
+                        edge_start: start,
+                        edge_end: end,
+                        pair_values: pairs,
+                        commodity_values: commodities,
+                        render_key: groupKey,
+                    },
+                };
+            });
+        }
+
+        function updateStats() {
+            const visiblePairs = new Set(state.visibleFeatures.map(pairKey));
+            const totalWeight = d3.sum(state.visibleFeatures, (feature) => Number(feature.properties.gewicht) || 0);
+            segmentCountEl.textContent = formatInteger(state.visibleFeatures.length);
+            pairCountEl.textContent = formatInteger(visiblePairs.size);
+            weightTotalEl.textContent = formatInteger(totalWeight);
+        }
+
+        function redraw() {
+            if (!state.visibleFeatures.length) {
+                g.selectAll('.flow-feature').remove();
+                updateStats();
+                return;
+            }
+
+            const widthScale = d3.scaleSqrt()
+                .domain([0, d3.max(state.visibleFeatures, (feature) => Number(feature.properties.total_tonnage) || 0) || 1])
+                .range([0.6, state.maxWidth]);
+
+                const projectedFeatures = assignLaneOffsets(state.visibleFeatures.map((feature) => {
+                const { canonicalKey, isCanonicalForward } = geometryKeyFromCoordinates(feature.geometry.coordinates);
+
+                return {
+                    feature,
+                    pathKey: canonicalKey,
+                    isCanonicalForward,
+                    strokeWidth: widthScale(Number(feature.properties.total_tonnage) || 0),
+                    points: projectFeaturePoints(feature),
+                };
+            }));
+
+            const featureGroups = g.selectAll('.flow-feature')
+                .data(projectedFeatures, ({ feature }) => renderKey(feature));
+
+            featureGroups.join(
+                (enter) => {
+                    const group = enter.append('g')
+                        .attr('class', 'flow-feature')
+                        .on('mouseenter', function(event, datum) {
+                            const { feature } = datum;
+                            const pair = pairKey(feature);
+                            const props = feature.properties;
+
+                            g.selectAll('.flow-feature')
+                                .classed('dimmed', (candidate) => candidate.feature !== feature);
+
+                            tooltip
+                                .style('display', 'block')
+                                .style('left', `${event.clientX + 18}px`)
+                                .style('top', `${event.clientY - 16}px`)
+                                .html(`
+                                    <div class="code">${prettyCode(props.nuts3_laad)}</div>
+                                    <div class="name">${pair}</div>
+                                    <div class="row"><span>Gewicht</span><strong>${formatInteger(props.gewicht || 0)}</strong></div>
+                                    <div class="row"><span>Herkomsten</span><strong>${props.source_count || 1}</strong></div>
+                                    <div class="row"><span>Goederentypes</span><strong>${props.commodity_count || 1}</strong></div>
+                                    <div class="row"><span>OD-paren</span><strong>${props.pair_count || 1}</strong></div>
+                                    <div class="row"><span>Afstand</span><strong>${formatInteger(props.distance || 0)} m</strong></div>
+                                    <div class="row"><span>Gerichte edge</span><strong>${props.edge_start || props.a} -> ${props.edge_end || props.b}</strong></div>
+                                `);
+                        })
+                        .on('mousemove', function(event) {
+                            tooltip
+                                .style('left', `${event.clientX + 18}px`)
+                                .style('top', `${event.clientY - 16}px`);
+                        })
+                        .on('mouseleave', function() {
+                            g.selectAll('.flow-feature').classed('dimmed', false);
+                            tooltip.style('display', 'none');
+                        });
+
+                    group.append('path').attr('class', 'flow-segment flow-segment-base');
+                    group.append('polygon').attr('class', 'flow-arrow');
+                    return group;
+                },
+                (update) => update,
+                (exit) => exit.remove()
+            ).each(function(datum) {
+                const { feature, points } = datum;
+                const color = state.sourceColors.get(sourceKey(feature)) || '#2563eb';
+                const strokeWidth = datum.strokeWidth;
+                const simplifiedPoints = simplifyProjectedPoints(points);
+                const laneOffset = datum.laneOffset || 0;
+                const displayPoints = offsetPolylinePoints(simplifiedPoints, laneOffset);
+                const displayStrokeWidth = Math.max(0.9, strokeWidth * 0.82);
+                const arrowPolygon = buildArrowPolygon(displayPoints, displayStrokeWidth);
+                const group = d3.select(this);
+
+                group.select('.flow-segment-base')
+                    .attr('stroke', color)
+                    .attr('stroke-opacity', Math.max(0.16, Math.min(0.88, state.opacity + 0.08)))
+                    .attr('stroke-width', displayStrokeWidth)
+                    .attr('d', lineGenerator(displayPoints));
+
+                const arrow = group.select('.flow-arrow')
+                    .attr('fill', color)
+                    .attr('fill-opacity', Math.max(state.opacity, 0.78))
+                    .attr('stroke', color)
+                    .attr('stroke-width', Math.max(1.05, displayStrokeWidth * 0.2))
+                    .attr('points', arrowPolygon || '');
+
+                if (!arrowPolygon) {
+                    arrow.attr('display', 'none');
+                } else {
+                    arrow.attr('display', null);
+                }
+            });
+
+            updateStats();
+        }
+
+        function applyFilters() {
+            state.visibleFeatures = aggregateVisibleFeatures(state.allFeatures.filter(featureIsVisible));
+            redraw();
+        }
+
+        function fitToFeatures(features) {
+            const bounds = L.latLngBounds([]);
+            features.forEach((feature) => {
+                feature.geometry.coordinates.forEach(([lng, lat]) => {
+                    bounds.extend([lat, lng]);
+                });
+            });
+
+            if (bounds.isValid()) {
+                map.fitBounds(bounds.pad(0.06));
+            }
+        }
+
+        pairFilter.addEventListener('change', () => {
+            state.selectedPair = pairFilter.value;
+            applyFilters();
+        });
+
+        commodityFilter.addEventListener('change', () => {
+            state.selectedCommodity = commodityFilter.value;
+            applyFilters();
+        });
+
+        opacityFilter.addEventListener('input', () => {
+            state.opacity = Number(opacityFilter.value) / 100;
+            redraw();
+        });
+
+        widthFilter.addEventListener('input', () => {
+            state.maxWidth = Number(widthFilter.value);
+            redraw();
+        });
+
+        async function loadSelectedDataset() {
+            statusEl.textContent = `${SVD_DATASET.label} laden...`;
+            statusEl.style.display = 'block';
+
+            try {
+                const data = await loadGeoJson(SVD_DATASET.path);
+                state.allFeatures = data.features.filter(isRenderableFeature);
+                setDownloadLink(SVD_DATASET.label, SVD_DATASET.path);
+
+                updateControls(state.allFeatures);
+                state.visibleFeatures = aggregateVisibleFeatures(state.allFeatures.filter(featureIsVisible));
+                fitToFeatures(state.visibleFeatures.length ? state.visibleFeatures : state.allFeatures);
+                redraw();
+                statusEl.style.display = 'none';
+            } catch (error) {
+                statusEl.textContent = error.message;
+            }
+        }
+
+        map.on('zoomend moveend viewreset', redraw);
+        loadSelectedDataset();
+    </script>
+</body>
+</html>
